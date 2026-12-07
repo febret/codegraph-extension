@@ -250,6 +250,15 @@ const GraphCanvasInner: React.FC = () => {
     slashFlow,
   ]);
 
+  // Component groups shown in the current view (expanded views only show groups touching the scope)
+  const visibleComponentGroups = useMemo(() => {
+    if (activeScope.kind === 'root') return componentGrouping.groups;
+    const ids = new Set(
+      projected.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id)
+    );
+    return componentGrouping.groups.filter((g) => ids.has(g.id));
+  }, [componentGrouping.groups, projected.nodes, activeScope.kind]);
+
   // Local controlled React Flow nodes state prevents drag flickering while syncing projection cleanly
   const [rfNodes, setRfNodes] = useState<Node[]>(projected.nodes);
 
@@ -779,7 +788,7 @@ const GraphCanvasInner: React.FC = () => {
 
           {visual.showZoomPill && <LodStatusPill />}
         </div>
-        {visual.showInspector && <InspectorPanel componentGroups={componentGrouping.groups} />}
+        {visual.showInspector && <InspectorPanel componentGroups={visibleComponentGroups} />}
       </div>
       <SettingsModal />
     </div>

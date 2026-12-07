@@ -2,7 +2,7 @@
   "name": "codegraph-canvas",
   "displayName": "CodeGraph Canvas",
   "description": "Interactive multi-language codebase dependency graph with 3-tier semantic zoom, size encoding, editable overlays, and coding-agent diff views.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "codegraph-local",
   "license": "MIT",
   "repository": {
@@ -101,7 +101,7 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "test": "vitest run",
-    "package": "npx @vscode/vsce package --no-dependencies -o ../../codegraph-canvas-0.7.1.vsix"
+    "package": "npx @vscode/vsce package --no-dependencies -o ../../codegraph-canvas-0.8.0.vsix"
   },
   "dependencies": {
     "@codegraph/shared": "*",

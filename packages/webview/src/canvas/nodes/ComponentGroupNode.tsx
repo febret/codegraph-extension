@@ -3,6 +3,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Cable, CircleDot, EyeOff, Maximize2 } from 'lucide-react';
 import type { FileNodeIR } from '@codegraph/shared';
 import type { ComponentGroup } from '../component-grouping';
+import type { ExternalArrowItem } from '../graph-projection';
 import { computeSquarifiedTreemap, type TreemapItem } from '../treemap';
 import { useCanvasStore } from '../../store/canvas-store';
 import { postToHost } from '../../bridge/vscode-api';
@@ -12,6 +13,8 @@ export interface ComponentGroupNodeData {
   memberFiles: FileNodeIR[];
   width: number;
   height: number;
+  externalIn?: ExternalArrowItem[];
+  externalOut?: ExternalArrowItem[];
   [key: string]: unknown;
 }
 
@@ -27,6 +30,7 @@ export const ComponentGroupNode: React.FC<NodeProps> = React.memo(({ data, selec
   const toggleGroupPinMode = useCanvasStore((s) => s.toggleGroupPinMode);
   const enterScope = useCanvasStore((s) => s.enterScope);
   const hideNode = useCanvasStore((s) => s.hideNode);
+  const setSelection = useCanvasStore((s) => s.setSelection);
 
   const innerW = Math.max(40, d.width - PAD * 2);
   const innerH = Math.max(34, d.height - HEADER_H - PAD * 2);
@@ -177,6 +181,40 @@ export const ComponentGroupNode: React.FC<NodeProps> = React.memo(({ data, selec
           </div>
         ))}
       </div>
+
+      {d.externalIn && d.externalIn.length > 0 && (
+        <div
+          className="cg-ext-arrow cg-ext-arrow-in"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelection(d.group.id, null);
+          }}
+          title={`Incoming external (${d.externalIn.length}):\n${d.externalIn
+            .slice(0, 8)
+            .map((x) => `← ${x.fileId}`)
+            .join('\n')}`}
+        >
+          <span>{d.externalIn.length}</span>
+          <span className="cg-ext-glyph">→</span>
+        </div>
+      )}
+
+      {d.externalOut && d.externalOut.length > 0 && (
+        <div
+          className="cg-ext-arrow cg-ext-arrow-out"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelection(d.group.id, null);
+          }}
+          title={`Outgoing external (${d.externalOut.length}):\n${d.externalOut
+            .slice(0, 8)
+            .map((x) => `→ ${x.fileId}`)
+            .join('\n')}`}
+        >
+          <span className="cg-ext-glyph">→</span>
+          <span>{d.externalOut.length}</span>
+        </div>
+      )}
     </div>
   );
 });

@@ -207,4 +207,102 @@ describe('Scoped Directory & Component Expanded Views', () => {
     expect(projectedHidden.edges).toHaveLength(0);
     expect(projectedHidden.externalInCount).toBe(0);
   });
+
+  it('renders only components touching the directory as nodes in expanded views', () => {
+    const dir = (id: string, parentId: string | null, children: string[], files: string[]) => ({
+      id,
+      parentId,
+      name: id === '' ? 'demo' : id,
+      fileCount: files.length,
+      childDirIds: children,
+      childFileIds: files,
+      aggregatedMetrics: { loc: 100, symbolCount: 1, inDegree: 0, outDegree: 0 },
+    });
+    const file = (id: string, dirId: string, loc: number) => ({
+      id,
+      dirId,
+      name: id.split('/').pop()!,
+      language: 'typescript' as const,
+      contentHash: id,
+      metrics: { loc, symbolCount: 1, inDegree: 0, outDegree: 0 },
+      symbols: [],
+    });
+    const edge = (source: string, target: string) => ({
+      id: `${source}->${target}`,
+      source,
+      target,
+      kind: 'import' as const,
+      provenance: 'static' as const,
+      symbols: [{ symbolName: 'x', sourceLine: 1 }],
+    });
+
+    const graph: WorkspaceGraphIR = {
+      version: 1,
+      workspaceName: 'demo',
+      generatedAt: 0,
+      directories: {
+        '': dir('', null, ['src', 'lib', 'far'], []),
+        src: dir('src', '', [], ['src/a.ts', 'src/b.ts']),
+        lib: dir('lib', '', [], ['lib/shared.ts']),
+        far: dir('far', '', [], ['far/x.ts', 'far/y.ts', 'far/z.ts']),
+      },
+      files: {
+        'src/a.ts': file('src/a.ts', 'src', 50),
+        'src/b.ts': file('src/b.ts', 'src', 50),
+        'lib/shared.ts': file('lib/shared.ts', 'lib', 100),
+        'far/x.ts': file('far/x.ts', 'far', 60),
+        'far/y.ts': file('far/y.ts', 'far', 40),
+        'far/z.ts': file('far/z.ts', 'far', 40),
+      },
+      edges: {
+        'src/a.ts->src/b.ts': edge('src/a.ts', 'src/b.ts'),
+        'src/a.ts->lib/shared.ts': edge('src/a.ts', 'lib/shared.ts'),
+        'src/b.ts->lib/shared.ts': edge('src/b.ts', 'lib/shared.ts'),
+        'far/y.ts->far/x.ts': edge('far/y.ts', 'far/x.ts'),
+        'far/z.ts->far/x.ts': edge('far/z.ts', 'far/x.ts'),
+      },
+    };
+
+    const view = createDefaultView('default');
+    const grouping = computeComponentGroups(graph, true, {}, new Set());
+    expect(grouping.groups.length).toBe(2);
+
+    const project = (scope: Parameters<typeof projectGraphForScope>[0]['scope']) =>
+      projectGraphForScope({
+        graph,
+        view,
+        scope,
+        componentGrouping: grouping,
+        diffResult: null,
+        diffOnlyFilter: false,
+        searchQuery: '',
+        lod: 2,
+        hoveredGroupId: null,
+        slashFlow: null,
+      });
+
+    // Root keeps every group
+    const root = project({ kind: 'root', label: 'demo' });
+    expect(root.nodes.filter((n) => n.type === 'componentGroup')).toHaveLength(2);
+
+    // Expanded src view: only the component consumed by src is rendered as a node
+    const src = project({ kind: 'directory', dirId: 'src', label: 'src' });
+    const compIds = src.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id);
+    expect(compIds).toEqual(['comp:lib/shared.ts']);
+    // Its member file is represented by the component node, not as a loose file
+    expect(src.nodes.some((n) => n.id === 'lib/shared.ts')).toBe(false);
+    expect(src.nodes.some((n) => n.id === 'src/a.ts')).toBe(true);
+    // Dependencies now connect scope files to the component node
+    const edgeTargets = src.edges
+      .filter((e) => e.source === 'src/a.ts')
+      .map((e) => e.target);
+    expect(edgeTargets).toContain('comp:lib/shared.ts');
+    expect(src.internalCount).toBe(3);
+
+    // Expanded far view sees the other component only
+    const far = project({ kind: 'directory', dirId: 'far', label: 'far' });
+    expect(far.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id)).toEqual([
+      'comp:far/x.ts',
+    ]);
+  });
 });

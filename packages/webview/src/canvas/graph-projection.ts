@@ -9,6 +9,7 @@ import type {
 import {
   isDirHidden,
   isFileHidden,
+  type ComponentGroup,
   type ComponentGroupingResult,
   type NodeComponentPin,
 } from './component-grouping';
@@ -117,6 +118,44 @@ export function projectGraphForScope(params: {
     return Boolean(diffResult.files[fileId]);
   };
 
+  // Files that belong to the active scope (used to decide which component groups are relevant)
+  const scopeFileIds = new Set<string>();
+  if (scope.kind === 'root') {
+    for (const id of Object.keys(allFiles)) scopeFileIds.add(id);
+  } else if (scope.kind === 'directory') {
+    for (const f of Object.values(allFiles)) {
+      if (f.dirId === scope.dirId || f.dirId.startsWith(`${scope.dirId}/`)) scopeFileIds.add(f.id);
+    }
+  } else {
+    const group = componentGrouping.groups.find((g) => g.id === scope.groupId);
+    for (const id of group?.memberFileIds ?? []) {
+      if (allFiles[id]) scopeFileIds.add(id);
+    }
+  }
+
+  /**
+   * Component groups rendered as their own nodes in this view.
+   * Root shows every group; expanded directory views only show groups that actually touch
+   * the directory (a member inside it, or a consumer inside it).
+   */
+  const visibleGroupIds = new Set<string>();
+  for (const group of componentGrouping.groups) {
+    if (hiddenSet.has(group.id)) continue;
+    if (scope.kind === 'root') {
+      visibleGroupIds.add(group.id);
+    } else if (scope.kind === 'directory') {
+      const touchesScope =
+        group.memberFileIds.some((id) => scopeFileIds.has(id)) ||
+        group.consumerFileIds.some((id) => scopeFileIds.has(id));
+      if (touchesScope) visibleGroupIds.add(group.id);
+    }
+  }
+
+  const excludedByGroup = (fileId: string): boolean => {
+    const groupId = componentGrouping.fileToGroupId.get(fileId);
+    return groupId ? visibleGroupIds.has(groupId) : false;
+  };
+
   const getSavedPos = (nodeId: string, fallback: Point2D): { pos: Point2D; pinned?: boolean } => {
     const saved =
       view.nodes[positionKey(scopeKey, nodeId)] ??
@@ -127,10 +166,10 @@ export function projectGraphForScope(params: {
     };
   };
 
-  const collectDirFiles = (dirId: string, excludeCompMembers: boolean): FileNodeIR[] => {
+  const collectDirFiles = (dirId: string, excludeFile: (fileId: string) => boolean): FileNodeIR[] => {
     const res: FileNodeIR[] = [];
     for (const f of Object.values(allFiles)) {
-      if (excludeCompMembers && componentGrouping.fileToGroupId.has(f.id)) continue;
+      if (excludeFile(f.id)) continue;
       if (dirId === '' || f.dirId === dirId || f.dirId.startsWith(`${dirId}/`)) {
         res.push(f);
       }
@@ -166,32 +205,37 @@ export function projectGraphForScope(params: {
   const internalFileOwner = new Map<string, string>();
   let internalCount = 0;
 
+  /** Adds a component group node; returns the horizontal advance for the fallback band. */
+  const pushComponentGroupNode = (group: ComponentGroup, fallbackX: number, fallbackY: number): number => {
+    const memberFiles = group.memberFileIds
+      .map((fid) => allFiles[fid])
+      .filter((f): f is FileNodeIR => Boolean(f));
+    if (memberFiles.length === 0) return 0;
+
+    const { width, height } = computeProportionalDirSize(Math.max(60, group.totalLoc));
+    const clampedW = Math.min(340, Math.max(210, width));
+    const clampedH = Math.min(180, Math.max(108, Math.round(height * 0.72)));
+    const { pos } = getSavedPos(group.id, { x: fallbackX, y: fallbackY });
+
+    visibleIds.add(group.id);
+    nodeGeometry.set(group.id, { x: pos.x, y: pos.y, width: clampedW, height: clampedH });
+    visibleNodes.push({
+      id: group.id,
+      type: 'componentGroup',
+      position: pos,
+      data: { group, memberFiles, width: clampedW, height: clampedH },
+    });
+    for (const mf of memberFiles) internalFileOwner.set(mf.id, group.id);
+    internalCount++;
+    return clampedW + 32;
+  };
+
   if (scope.kind === 'root') {
     // 1. Shared Component Groups band at top
     let compX = 0;
     for (const group of componentGrouping.groups) {
-      if (hiddenSet.has(group.id)) continue;
-      const memberFiles = group.memberFileIds
-        .map((fid) => allFiles[fid])
-        .filter((f): f is FileNodeIR => Boolean(f));
-      if (memberFiles.length === 0) continue;
-
-      const { width, height } = computeProportionalDirSize(Math.max(60, group.totalLoc));
-      const clampedW = Math.min(340, Math.max(210, width));
-      const clampedH = Math.min(180, Math.max(108, Math.round(height * 0.72)));
-      const { pos } = getSavedPos(group.id, { x: compX, y: -240 });
-      compX += clampedW + 32;
-
-      visibleIds.add(group.id);
-      nodeGeometry.set(group.id, { x: pos.x, y: pos.y, width: clampedW, height: clampedH });
-      visibleNodes.push({
-        id: group.id,
-        type: 'componentGroup',
-        position: pos,
-        data: { group, memberFiles, width: clampedW, height: clampedH },
-      });
-      for (const mf of memberFiles) internalFileOwner.set(mf.id, group.id);
-      internalCount++;
+      if (!visibleGroupIds.has(group.id)) continue;
+      compX += pushComponentGroupNode(group, compX, -240);
     }
 
     // 2. Top-level directories + root-level files
@@ -201,7 +245,7 @@ export function projectGraphForScope(params: {
         if (isDirHidden(childDirId, hiddenSet)) continue;
         const dir = graph.directories[childDirId];
         if (!dir) continue;
-        const descFiles = collectDirFiles(childDirId, true);
+        const descFiles = collectDirFiles(childDirId, excludedByGroup);
         if (descFiles.length === 0) continue;
         if (diffOnlyFilter && diffResult && !descFiles.some((f) => Boolean(diffResult.files[f.id]))) {
           continue;
@@ -287,11 +331,18 @@ export function projectGraphForScope(params: {
   } else if (scope.kind === 'directory') {
     const dir = graph.directories[scope.dirId];
     if (dir && !isDirHidden(scope.dirId, hiddenSet)) {
+      // Components that touch this directory are rendered as their own nodes (like the root view)
+      let compX = 0;
+      for (const group of componentGrouping.groups) {
+        if (!visibleGroupIds.has(group.id)) continue;
+        compX += pushComponentGroupNode(group, compX, -240);
+      }
+
       for (const childDirId of dir.childDirIds) {
         if (isDirHidden(childDirId, hiddenSet)) continue;
         const childDir = graph.directories[childDirId];
         if (!childDir) continue;
-        const descFiles = collectDirFiles(childDirId, false);
+        const descFiles = collectDirFiles(childDirId, excludedByGroup);
         if (descFiles.length === 0) continue;
         const totalLoc = descFiles.reduce((acc, f) => acc + f.metrics.loc, 0);
         const { width, height, ratio, capped } = computeProportionalDirSize(totalLoc);
@@ -314,7 +365,6 @@ export function projectGraphForScope(params: {
             height,
             capped,
             pinned,
-            componentPins: collectDirPins(descFiles),
           },
         });
         for (const f of descFiles) internalFileOwner.set(f.id, nodeId);
@@ -322,6 +372,7 @@ export function projectGraphForScope(params: {
       }
 
       for (const childFileId of dir.childFileIds) {
+        if (excludedByGroup(childFileId)) continue;
         const file = allFiles[childFileId];
         if (!file || !isFileIncludedInDiff(file.id)) continue;
         const fdiff = diffResult?.files[file.id];
@@ -351,7 +402,6 @@ export function projectGraphForScope(params: {
             pinned,
             dimmed,
             diff: fdiff,
-            componentPins: componentGrouping.pinsByConsumer.get(file.id) ?? [],
           },
         });
         internalFileOwner.set(file.id, file.id);
@@ -522,7 +572,7 @@ export function projectGraphForScope(params: {
   // Attach computed externalIn / externalOut arrows onto each internal node's data
   if (scope.kind !== 'root') {
     for (const node of visibleNodes) {
-      if (node.type === 'file' || node.type === 'directory') {
+      if (node.type === 'file' || node.type === 'directory' || node.type === 'componentGroup') {
         const extIn = extInByNode.get(node.id);
         const extOut = extOutByNode.get(node.id);
         if (extIn || extOut) {

@@ -28,7 +28,7 @@ Reload VS Code, then run **CodeGraph: Open Dependency Canvas** from the command 
 
 - **Scoped views** — double-click any directory or component to expand it; external dependencies become incoming/outgoing arrow stubs, and breadcrumbs or `Esc` navigate back.
 - **Wire routing** — closest-side edge anchoring, draggable bend points, and held-**Z**/Auto-Bundle zip ties for managed cable bundles.
-- **Component grouping** — optional color-coded hub groups linked by border pins; off by default.
+- **Component grouping** — optional color-coded hub groups rendered as their own nodes in every view, with border pins for consumers in the root view; off by default.
 - **Diff views** — Git working tree, staged, or any ref, plus one-click agent baseline snapshots with blast radius and deleted-file tombstones.
 - **Global hiding** — hide any file, directory, or component group everywhere and restore it from the Inspector.
 - **Canvas settings** — sidebar, minimap, grid and node-toolbar toggles; font sizes; wire width and opacity; border thickness; tile geometry; theme-aware colors.
