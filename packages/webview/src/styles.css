@@ -1007,6 +1007,33 @@ body,
   }
 }
 
+/* React Flow controls & minimap: match the canvas theme instead of default white */
+.cg-canvas-wrap .react-flow__controls {
+  box-shadow: var(--cg-shadow);
+  border: 1px solid var(--cg-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.cg-canvas-wrap .react-flow__controls-button {
+  background: var(--cg-surface-2);
+  border-bottom: 1px solid var(--cg-border);
+  color: var(--cg-text);
+  fill: var(--cg-text);
+  width: 26px;
+  height: 26px;
+}
+
+.cg-canvas-wrap .react-flow__controls-button:hover {
+  background: var(--cg-surface);
+}
+
+.cg-canvas-wrap .react-flow__controls-button svg {
+  fill: currentColor;
+  max-width: 12px;
+  max-height: 12px;
+}
+
 .react-flow__attribution {
   display: none;
 }

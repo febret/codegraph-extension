@@ -279,13 +279,13 @@ export const SymbolTreemap: React.FC<SymbolTreemapProps> = React.memo(
               position: 'absolute',
               inset: 0,
               pointerEvents: 'none',
-              zIndex: 1,
+              zIndex: 6,
             }}
           >
             {connectionLines.map((line) => {
               const stroke = line.direction === 'out' ? '#94a3b8' : '#a8a29e';
               return (
-                <g key={line.key} opacity={0.52}>
+                <g key={line.key} opacity={0.55}>
                   <path
                     className="cg-sym-link-path"
                     d={line.path}

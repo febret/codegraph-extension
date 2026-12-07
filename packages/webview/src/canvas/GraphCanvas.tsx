@@ -84,7 +84,7 @@ const ZoomCssSync: React.FC<{ containerRef: React.RefObject<HTMLDivElement | nul
 ZoomCssSync.displayName = 'ZoomCssSync';
 
 const GraphCanvasInner: React.FC = () => {
-  const { fitView, screenToFlowPosition } = useReactFlow();
+  const { fitView, setViewport, screenToFlowPosition } = useReactFlow();
 
   // Granular Zustand subscriptions (no raw zoom, no toast, no selection churn)
   const {
@@ -133,6 +133,7 @@ const GraphCanvasInner: React.FC = () => {
   const elkFallbackRef = useRef<InstanceType<typeof ELK> | null>(null);
   const reqIdRef = useRef(0);
   const lastLayoutKeyRef = useRef('');
+  const pendingFitRef = useRef(false);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const rafTieRef = useRef<number | null>(null);
 
@@ -174,6 +175,11 @@ const GraphCanvasInner: React.FC = () => {
           keyed[scopeKeyNow === 'root' ? id : `${scopeKeyNow}::${id}`] = pos;
         }
         setNodePositions(keyed, false);
+        // Re-frame the graph once a freshly-entered scope has real layout coordinates
+        if (pendingFitRef.current) {
+          pendingFitRef.current = false;
+          setTimeout(() => frameGraphRef.current(0.12, 260), 90);
+        }
       };
       worker.onerror = () => {
         worker.terminate();
@@ -247,6 +253,58 @@ const GraphCanvasInner: React.FC = () => {
   // Local controlled React Flow nodes state prevents drag flickering while syncing projection cleanly
   const [rfNodes, setRfNodes] = useState<Node[]>(projected.nodes);
 
+  /**
+   * Deterministic framing computed from the projection's own box geometry.
+   * fitView() depends on mounted/measured nodes (which onlyRenderVisibleElements can skip
+   * mid-transition), producing off-centre framing and oddly low zoom after auto-layout.
+   */
+  const frameGraph = useCallback(
+    (padding = 0.12, duration = 220) => {
+      const wrap = canvasWrapRef.current;
+      if (!wrap || projected.nodes.length === 0) return;
+      const vw = wrap.clientWidth;
+      const vh = wrap.clientHeight;
+      if (vw < 20 || vh < 20) return;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const n of projected.nodes) {
+        if (n.type !== 'file' && n.type !== 'directory' && n.type !== 'componentGroup') continue;
+        const data = n.data as { width?: number; height?: number };
+        const w = data.width ?? 220;
+        const h = data.height ?? 140;
+        minX = Math.min(minX, n.position.x);
+        minY = Math.min(minY, n.position.y);
+        maxX = Math.max(maxX, n.position.x + w);
+        maxY = Math.max(maxY, n.position.y + h);
+      }
+      if (!Number.isFinite(minX)) return;
+
+      const bw = Math.max(1, maxX - minX);
+      const bh = Math.max(1, maxY - minY);
+      const zoom = Math.max(
+        0.1,
+        Math.min(1.35, Math.min(vw / (bw * (1 + padding * 2)), vh / (bh * (1 + padding * 2))))
+      );
+      setViewport(
+        {
+          x: vw / 2 - (minX + bw / 2) * zoom,
+          y: vh / 2 - (minY + bh / 2) * zoom,
+          zoom,
+        },
+        { duration }
+      );
+    },
+    [projected.nodes, setViewport]
+  );
+
+  const frameGraphRef = useRef(frameGraph);
+  useEffect(() => {
+    frameGraphRef.current = frameGraph;
+  }, [frameGraph]);
+
   useEffect(() => {
     setRfNodes((prev) => {
       const draggingMap = new Map<string, Node>();
@@ -265,10 +323,10 @@ const GraphCanvasInner: React.FC = () => {
   useEffect(() => {
     if (useCanvasStore.getState().pendingFocusFileId) return;
     const t = setTimeout(() => {
-      fitView({ padding: 0.16, duration: 240 });
+      frameGraphRef.current(0.12, 240);
     }, 60);
     return () => clearTimeout(t);
-  }, [activeScopeKey, fitView]);
+  }, [activeScopeKey]);
 
   // Focus file requested from VS Code Explorer click (auto-switches into containing component or directory view)
   useEffect(() => {
@@ -407,8 +465,12 @@ const GraphCanvasInner: React.FC = () => {
           positions[activeScopeKey === 'root' ? child.id : `${activeScopeKey}::${child.id}`] = pos;
         }
         setNodePositions(positions, false);
+        if (pendingFitRef.current) {
+          pendingFitRef.current = false;
+          setTimeout(() => frameGraphRef.current(0.12, 260), 90);
+        }
       });
-  }, [projected.nodes, projected.edges, view.layoutAlgorithm, activeScopeKey, setNodePositions]);
+  }, [projected.nodes, projected.edges, view.layoutAlgorithm, activeScopeKey, setNodePositions, fitView]);
 
   // Auto-run layout when entering a scope with unpositioned internal nodes
   useEffect(() => {
@@ -430,6 +492,7 @@ const GraphCanvasInner: React.FC = () => {
       return !view.nodes[key];
     });
     if (hasUnpositioned) {
+      pendingFitRef.current = true;
       runLayout();
     }
   }, [graph, projected.nodes, view.nodes, activeScopeKey, runLayout]);
@@ -615,8 +678,8 @@ const GraphCanvasInner: React.FC = () => {
   }, [projected.edges]);
 
   const handleFitView = useCallback(() => {
-    fitView({ padding: 0.16, duration: 260 });
-  }, [fitView]);
+    frameGraph(0.06, 260);
+  }, [frameGraph]);
 
   const handleMove = useCallback(
     (_: unknown, viewport: { zoom: number }) => {
@@ -663,12 +726,27 @@ const GraphCanvasInner: React.FC = () => {
           >
             {visual.showGrid && <Background gap={24} size={1} color="var(--cg-border)" />}
             <ZoomCssSync containerRef={canvasWrapRef} />
-            <Controls />
+            <Controls position="top-left" showInteractive={false} />
             {visual.showMinimap && (
               <MiniMap
                 pannable
                 zoomable
-                style={{ background: 'var(--cg-surface)', border: '1px solid var(--cg-border)' }}
+                nodeColor={(n) =>
+                  n.type === 'directory'
+                    ? 'var(--cg-dir-border)'
+                    : n.type === 'componentGroup'
+                      ? 'var(--cg-accent)'
+                      : '#4f8ff7'
+                }
+                nodeStrokeColor="transparent"
+                maskColor="rgba(6, 10, 18, 0.55)"
+                style={{
+                  background: 'var(--cg-surface)',
+                  border: '1px solid var(--cg-border)',
+                  borderRadius: 6,
+                  width: 176,
+                  height: 116,
+                }}
               />
             )}
           </ReactFlow>
