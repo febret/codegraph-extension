@@ -1,0 +1,117 @@
+{
+  "name": "codegraph-canvas",
+  "displayName": "CodeGraph Canvas",
+  "description": "Interactive multi-language codebase dependency graph with 3-tier semantic zoom, size encoding, editable overlays, and coding-agent diff views.",
+  "version": "0.7.0",
+  "publisher": "codegraph-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "dependency graph",
+    "architecture",
+    "visualization",
+    "code map",
+    "diff",
+    "python",
+    "typescript",
+    "cpp"
+  ],
+  "activationEvents": [
+    "onCommand:codegraph.openCanvas",
+    "onCommand:codegraph.openDiffMode",
+    "onCommand:codegraph.pinBaseline"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codegraph.openCanvas",
+        "title": "CodeGraph: Open Dependency Canvas"
+      },
+      {
+        "command": "codegraph.openDiffMode",
+        "title": "CodeGraph: Open Canvas in Diff Mode"
+      },
+      {
+        "command": "codegraph.pinBaseline",
+        "title": "CodeGraph: Pin Agent Baseline Snapshot"
+      },
+      {
+        "command": "codegraph.refreshGraph",
+        "title": "CodeGraph: Refresh Dependency Graph"
+      },
+      {
+        "command": "codegraph.focusFile",
+        "title": "CodeGraph: Focus File in Canvas"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "codegraph.focusFile",
+          "group": "navigation@99"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CodeGraph Canvas",
+      "properties": {
+        "codegraph.maxFiles": {
+          "type": "number",
+          "default": 3000,
+          "description": "Maximum number of source files to index in a workspace."
+        },
+        "codegraph.enableLspEnrichment": {
+          "type": "boolean",
+          "default": true,
+          "description": "Lazily enrich expanded folders and diffed files using active VS Code language servers (tsserver, Pylance, clangd)."
+        },
+        "codegraph.excludeGlobs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/.git/**",
+            "**/dist/**",
+            "**/build/**",
+            "**/out/**",
+            "**/__pycache__/**",
+            "**/.venv/**",
+            "**/venv/**",
+            "**/.codegraph/**"
+          ],
+          "description": "Glob patterns excluded from workspace scanning."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "test": "vitest run",
+    "package": "npx @vscode/vsce package --no-dependencies -o ../../codegraph-canvas-0.7.0.vsix"
+  },
+  "dependencies": {
+    "@codegraph/shared": "*",
+    "diff": "^7.0.0",
+    "ignore": "^6.0.2",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "0.20.8"
+  },
+  "devDependencies": {
+    "@types/diff": "^7.0.0",
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.2",
+    "esbuild": "^0.24.2",
+    "vitest": "^3.0.5"
+  }
+}

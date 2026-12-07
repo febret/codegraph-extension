@@ -1,0 +1,12 @@
+node_modules/
+dist/
+out/
+*.vsix
+.codegraph/
+.codegraph/.cache/
+coverage/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+.DS_Store

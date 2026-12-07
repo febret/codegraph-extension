@@ -1,0 +1,17 @@
+{
+  "name": "codegraph-canvas-workspace",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @codegraph/shared && npm run build -w @codegraph/webview && npm run build -w codegraph-canvas",
+    "build:extension": "npm run build -w codegraph-canvas",
+    "build:webview": "npm run build -w @codegraph/webview",
+    "test": "npm run test -w codegraph-canvas",
+    "package": "npm run build && npm run package -w codegraph-canvas"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
