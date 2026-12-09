@@ -148,7 +148,7 @@ export const useCanvasStore = create<CanvasState>((set) => ({
 
   diffSource: null,
   diffResult: null,
-  blastRadiusDepth: 1,
+  blastRadiusDepth: 0,
   diffOnlyFilter: false,
 
   scopeStack: [{ kind: 'root', label: 'Workspace' }],
@@ -211,8 +211,18 @@ export const useCanvasStore = create<CanvasState>((set) => ({
     }),
 
   setTheme: (theme) => set({ theme }),
-  setDiffResult: (diffResult) => set({ diffResult }),
-  setDiffSource: (diffSource) => set({ diffSource }),
+  setDiffResult: (diffResult) =>
+    set((state) => ({
+      diffResult,
+      ...(diffResult && !state.diffSource
+        ? { diffSource: diffResult.source, diffOnlyFilter: true }
+        : {}),
+    })),
+  setDiffSource: (diffSource) =>
+    set({
+      diffSource,
+      diffOnlyFilter: Boolean(diffSource),
+    }),
   setBlastRadiusDepth: (blastRadiusDepth) => set({ blastRadiusDepth }),
   setDiffOnlyFilter: (diffOnlyFilter) => set({ diffOnlyFilter }),
   setSnapshots: (snapshots) => set({ snapshots }),

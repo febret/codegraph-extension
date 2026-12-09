@@ -1,4 +1,4 @@
-import type { FileNodeIR } from './graph-ir.js';
+import type { FileNodeIR, SymbolDef } from './graph-ir.js';
 
 export type DiffStatus = 'added' | 'modified' | 'deleted' | 'unchanged';
 
@@ -16,6 +16,7 @@ export interface FileDiffSummary {
   addedSymbols: string[];
   modifiedSymbols: string[];
   removedSymbols: string[];
+  removedSymbolNodes?: SymbolDef[];
   blastRadiusHop?: number; // 1, 2, 3 if unchanged but impacted
 }
 

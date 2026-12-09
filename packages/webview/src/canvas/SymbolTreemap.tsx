@@ -86,9 +86,7 @@ export const SymbolTreemap: React.FC<SymbolTreemapProps> = React.memo(
     const [hoveredId, setHoveredId] = useState<string | null>(null);
 
     const rects = useMemo(() => {
-      const addedSet = diff ? new Set(diff.addedSymbols) : undefined;
-      const removedSet = diff ? new Set(diff.removedSymbols) : undefined;
-      const items = buildFileSymbolTreemapItems(file, addedSet, removedSet);
+      const items = buildFileSymbolTreemapItems(file, diff);
       return computeSquarifiedTreemap(items, width, height);
     }, [file, diff, width, height]);
 
@@ -208,12 +206,35 @@ export const SymbolTreemap: React.FC<SymbolTreemapProps> = React.memo(
               ? r.width >= 24 && r.height >= 12
               : lod >= 2 && r.width >= 40 && r.height >= 18;
           const showMeta = lod === 3 && r.width >= 48 && r.height >= 24;
+          const diffStatus = r.item.diffStatus;
           const diffBorder =
-            r.item.diffStatus === 'added'
+            diffStatus === 'added'
               ? 'var(--cg-added)'
-              : r.item.diffStatus === 'deleted'
+              : diffStatus === 'deleted'
                 ? 'var(--cg-deleted)'
-                : undefined;
+                : diffStatus === 'modified'
+                  ? 'var(--cg-modified)'
+                  : undefined;
+          const tileBackground =
+            diffStatus === 'added'
+              ? 'var(--cg-diff-added-bg)'
+              : diffStatus === 'deleted'
+                ? 'var(--cg-diff-deleted-bg)'
+                : diffStatus === 'modified'
+                  ? 'var(--cg-diff-modified-bg)'
+                  : isTopLevel
+                    ? 'var(--cg-surface-2)'
+                    : `${bg}28`;
+          const diffPrefix =
+            diffStatus === 'added' ? '+ ' : diffStatus === 'deleted' ? '- ' : '';
+          const diffTag =
+            diffStatus === 'added'
+              ? ' [ADDED]'
+              : diffStatus === 'deleted'
+                ? ' [REMOVED]'
+                : diffStatus === 'modified'
+                  ? ' [MODIFIED]'
+                  : '';
 
           const isSelf = hoveredId === r.item.id;
           const isOut = Boolean(hoveredOut?.has(r.item.id));
@@ -228,14 +249,16 @@ export const SymbolTreemap: React.FC<SymbolTreemapProps> = React.memo(
             <div
               key={r.item.id}
               className={`cg-treemap-tile ${isTopLevel ? 'top-level' : ''} ${
-                isSelf ? 'cg-tile-hovered' : ''
-              } ${isConnected ? 'cg-tile-connected' : ''} ${isDimmed ? 'cg-tile-dimmed' : ''}`}
+                diffStatus ? `cg-tile-diff-${diffStatus}` : ''
+              } ${isSelf ? 'cg-tile-hovered' : ''} ${isConnected ? 'cg-tile-connected' : ''} ${
+                isDimmed ? 'cg-tile-dimmed' : ''
+              }`}
               style={{
                 left: r.x + 1,
                 top: r.y + 1,
                 width: Math.max(0, r.width - 2),
                 height: Math.max(0, r.height - 2),
-                background: isTopLevel ? 'var(--cg-surface-2)' : `${bg}28`,
+                background: tileBackground,
                 borderColor: diffBorder ?? (isTopLevel ? 'var(--cg-border)' : `${bg}99`),
               }}
               onMouseEnter={() => handleEnter(r)}
@@ -249,15 +272,26 @@ export const SymbolTreemap: React.FC<SymbolTreemapProps> = React.memo(
                   });
                 }
               }}
-              title={`${r.item.kind}: ${r.item.label} (${r.item.value} LOC${
+              title={`${r.item.kind}: ${r.item.label}${diffTag} (${r.item.value} LOC${
                 r.item.line ? `, L${r.item.line}` : ''
-              }${relCount > 0 ? ` · ${relCount} intra-file link${relCount > 1 ? 's' : ''}` : ''}) — click to open`}
+              }${relCount > 0 ? ` · ${relCount} intra-file link${relCount > 1 ? 's' : ''}` : ''})${
+                r.item.line ? ' — click to open' : ''
+              }`}
             >
               {showLabel && (
                 <div
                   className="cg-tile-label"
-                  style={{ color: isTopLevel ? 'var(--cg-text-muted)' : 'var(--cg-text)' }}
+                  style={{
+                    color:
+                      diffStatus === 'added' || diffStatus === 'deleted' || diffStatus === 'modified'
+                        ? 'var(--cg-text)'
+                        : isTopLevel
+                          ? 'var(--cg-text-muted)'
+                          : 'var(--cg-text)',
+                    textDecoration: diffStatus === 'deleted' ? 'line-through' : undefined,
+                  }}
                 >
+                  {diffPrefix}
                   {r.item.label}
                 </div>
               )}

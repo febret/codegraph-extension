@@ -98,7 +98,6 @@ export const Toolbar: React.FC<ToolbarProps> = React.memo(
       else if (val.startsWith('snap:')) next = { kind: 'agent-snapshot', snapshotId: val.slice(5) };
 
       setDiffSource(next);
-      if (!next) setDiffOnlyFilter(false);
       postToHost({ type: 'SET_DIFF_SOURCE', source: next, blastRadiusDepth });
     };
 

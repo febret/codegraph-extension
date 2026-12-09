@@ -4,9 +4,77 @@ import type {
   FileDiffSummary,
   FileNodeIR,
   GraphDiffResult,
+  LanguageId,
+  SymbolDef,
   WorkspaceGraphIR,
 } from '@codegraph/shared';
 import type { GitFileChange } from './git-diff-provider.js';
+
+export interface GitFileSymbolDetail {
+  baseSymbols?: SymbolDef[];
+  baseLoc?: number;
+  baseLanguage?: LanguageId;
+  baseContent?: string | null;
+  currentSymbols?: SymbolDef[];
+  currentContent?: string | null;
+}
+
+function sliceSymbolBody(lines: string[], sym: SymbolDef): string {
+  const start = Math.max(0, sym.startLine - 1);
+  const end = Math.min(lines.length, sym.endLine);
+  return lines.slice(start, end).join('\n');
+}
+
+function computeSymbolDiff(
+  oldSymbols: SymbolDef[],
+  newSymbols: SymbolDef[],
+  oldContent?: string | null,
+  newContent?: string | null
+): {
+  addedSymbols: string[];
+  modifiedSymbols: string[];
+  removedSymbols: string[];
+  removedSymbolNodes: SymbolDef[];
+} {
+  const oldByName = new Map<string, SymbolDef>();
+  for (const s of oldSymbols) {
+    if (!oldByName.has(s.name)) oldByName.set(s.name, s);
+  }
+  const newByName = new Map<string, SymbolDef>();
+  for (const s of newSymbols) {
+    if (!newByName.has(s.name)) newByName.set(s.name, s);
+  }
+
+  const addedSymbols: string[] = [];
+  const modifiedSymbols: string[] = [];
+  const removedSymbols: string[] = [];
+  const removedSymbolNodes: SymbolDef[] = [];
+
+  const oldLines = oldContent != null ? oldContent.split(/\r?\n/) : null;
+  const newLines = newContent != null ? newContent.split(/\r?\n/) : null;
+
+  for (const [name, newSym] of newByName.entries()) {
+    const oldSym = oldByName.get(name);
+    if (!oldSym) {
+      addedSymbols.push(name);
+    } else if (oldLines && newLines) {
+      if (sliceSymbolBody(oldLines, oldSym) !== sliceSymbolBody(newLines, newSym)) {
+        modifiedSymbols.push(name);
+      }
+    } else if (oldSym.endLine - oldSym.startLine !== newSym.endLine - newSym.startLine) {
+      modifiedSymbols.push(name);
+    }
+  }
+
+  for (const [name, oldSym] of oldByName.entries()) {
+    if (!newByName.has(name)) {
+      removedSymbols.push(name);
+      removedSymbolNodes.push(oldSym);
+    }
+  }
+
+  return { addedSymbols, modifiedSymbols, removedSymbols, removedSymbolNodes };
+}
 
 function computeBlastRadius(
   graph: WorkspaceGraphIR,
@@ -87,13 +155,12 @@ export function diffGraphs(
         addedSymbols: [],
         modifiedSymbols: [],
         removedSymbols: oldFile.symbols.map((s) => s.name),
+        removedSymbolNodes: oldFile.symbols,
       };
     } else if (oldFile && newFile && oldFile.contentHash !== newFile.contentHash) {
       changedFileIds.add(fileId);
-      const oldSyms = new Set(oldFile.symbols.map((s) => s.name));
-      const newSyms = new Set(newFile.symbols.map((s) => s.name));
-      const addedSymbols = [...newSyms].filter((s) => !oldSyms.has(s));
-      const removedSymbols = [...oldSyms].filter((s) => !newSyms.has(s));
+      const { addedSymbols, modifiedSymbols, removedSymbols, removedSymbolNodes } =
+        computeSymbolDiff(oldFile.symbols, newFile.symbols);
       const deltaLoc = newFile.metrics.loc - oldFile.metrics.loc;
 
       files[fileId] = {
@@ -102,8 +169,9 @@ export function diffGraphs(
         linesAdded: Math.max(0, deltaLoc),
         linesRemoved: Math.max(0, -deltaLoc),
         addedSymbols,
-        modifiedSymbols: [],
+        modifiedSymbols,
         removedSymbols,
+        removedSymbolNodes,
       };
     }
   }
@@ -179,7 +247,8 @@ export function diffFromGitChanges(
   current: WorkspaceGraphIR,
   gitChanges: GitFileChange[],
   source: DiffSource,
-  blastRadiusDepth: number
+  blastRadiusDepth: number,
+  fileDetails?: Map<string, GitFileSymbolDetail>
 ): GraphDiffResult {
   const files: Record<string, FileDiffSummary> = {};
   const edges: Record<string, EdgeDiffSummary> = {};
@@ -188,28 +257,63 @@ export function diffFromGitChanges(
 
   for (const ch of gitChanges) {
     changedFileIds.add(ch.fileId);
+    const detail = fileDetails?.get(ch.fileId);
+    const currentFile = current.files[ch.fileId];
+    const currentSymbols = detail?.currentSymbols ?? currentFile?.symbols ?? [];
+    const baseSymbols = detail?.baseSymbols ?? [];
+
+    let addedSymbols: string[] = [];
+    let modifiedSymbols: string[] = [];
+    let removedSymbols: string[] = [];
+    let removedSymbolNodes: SymbolDef[] | undefined;
+
+    if (ch.status === 'added') {
+      addedSymbols = currentSymbols.map((s) => s.name);
+    } else if (ch.status === 'deleted') {
+      removedSymbols = baseSymbols.map((s) => s.name);
+      removedSymbolNodes = baseSymbols;
+    } else if (ch.status === 'modified') {
+      const symDiff = computeSymbolDiff(
+        baseSymbols,
+        currentSymbols,
+        detail?.baseContent,
+        detail?.currentContent
+      );
+      addedSymbols = symDiff.addedSymbols;
+      modifiedSymbols = symDiff.modifiedSymbols;
+      removedSymbols = symDiff.removedSymbols;
+      removedSymbolNodes = symDiff.removedSymbolNodes;
+    }
+
     files[ch.fileId] = {
       fileId: ch.fileId,
       status: ch.status,
       linesAdded: ch.linesAdded,
       linesRemoved: ch.linesRemoved,
-      addedSymbols: [],
-      modifiedSymbols: [],
-      removedSymbols: [],
+      addedSymbols,
+      modifiedSymbols,
+      removedSymbols,
+      removedSymbolNodes,
     };
 
     if (ch.status === 'deleted' && !current.files[ch.fileId]) {
       const parts = ch.fileId.split('/');
       const name = parts[parts.length - 1] ?? ch.fileId;
       const dirId = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+      const loc = detail?.baseLoc ?? Math.max(1, ch.linesRemoved);
       tombstoneFiles[ch.fileId] = {
         id: ch.fileId,
         dirId,
         name,
-        language: 'typescript',
+        language: detail?.baseLanguage ?? 'typescript',
         contentHash: 'deleted',
-        metrics: { loc: ch.linesRemoved, symbolCount: 0, inDegree: 0, outDegree: 0 },
-        symbols: [],
+        metrics: {
+          loc,
+          symbolCount: baseSymbols.length,
+          inDegree: 0,
+          outDegree: 0,
+        },
+        symbols: baseSymbols,
       };
     }
   }

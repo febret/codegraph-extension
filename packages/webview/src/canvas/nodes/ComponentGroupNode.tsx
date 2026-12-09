@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Cable, CircleDot, EyeOff, Maximize2 } from 'lucide-react';
-import type { FileNodeIR } from '@codegraph/shared';
+import type { FileDiffSummary, FileNodeIR } from '@codegraph/shared';
 import type { ComponentGroup } from '../component-grouping';
 import type { ExternalArrowItem } from '../graph-projection';
 import { computeSquarifiedTreemap, type TreemapItem } from '../treemap';
@@ -13,6 +13,8 @@ export interface ComponentGroupNodeData {
   memberFiles: FileNodeIR[];
   width: number;
   height: number;
+  diffStatus?: 'added' | 'modified' | 'deleted' | 'blast';
+  diffByFile?: Record<string, FileDiffSummary>;
   externalIn?: ExternalArrowItem[];
   externalOut?: ExternalArrowItem[];
   [key: string]: unknown;
@@ -36,14 +38,26 @@ export const ComponentGroupNode: React.FC<NodeProps> = React.memo(({ data, selec
   const innerH = Math.max(34, d.height - HEADER_H - PAD * 2);
 
   const rects = useMemo(() => {
-    const items: TreemapItem[] = d.memberFiles.map((f) => ({
-      id: f.id,
-      label: f.name,
-      value: Math.max(1, f.metrics.loc),
-      kind: 'file',
-    }));
+    const ordered = d.diffByFile
+      ? [...d.memberFiles].sort((a, b) => {
+          const da = d.diffByFile?.[a.id] ? 1 : 0;
+          const db = d.diffByFile?.[b.id] ? 1 : 0;
+          return db - da;
+        })
+      : d.memberFiles;
+    const items: TreemapItem[] = ordered.map((f) => {
+      const fd = d.diffByFile?.[f.id];
+      const status = fd && fd.status !== 'unchanged' ? fd.status : undefined;
+      return {
+        id: f.id,
+        label: f.name,
+        value: Math.max(1, f.metrics.loc),
+        kind: 'file',
+        diffStatus: status,
+      };
+    });
     return computeSquarifiedTreemap(items, innerW, innerH);
-  }, [d.memberFiles, innerW, innerH]);
+  }, [d.memberFiles, d.diffByFile, innerW, innerH]);
 
   const handleOpenView = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -58,13 +72,25 @@ export const ComponentGroupNode: React.FC<NodeProps> = React.memo(({ data, selec
     }
   };
 
+  const diffClass = d.diffStatus ? `diff-${d.diffStatus}` : '';
+  const diffBorderColor =
+    d.diffStatus === 'added'
+      ? 'var(--cg-added)'
+      : d.diffStatus === 'modified'
+        ? 'var(--cg-modified)'
+        : d.diffStatus === 'deleted'
+          ? 'var(--cg-deleted)'
+          : d.diffStatus === 'blast'
+            ? 'var(--cg-blast)'
+            : d.group.color;
+
   return (
     <div
-      className={`cg-component-node ${selected || isStoreSelected ? 'cg-node-selected' : ''}`}
+      className={`cg-component-node ${diffClass} ${selected || isStoreSelected ? 'cg-node-selected' : ''}`}
       style={{
         width: d.width,
         height: d.height,
-        borderColor: d.group.color,
+        borderColor: diffBorderColor,
         background: `linear-gradient(160deg, ${d.group.color}18 0%, var(--cg-surface) 45%)`,
         boxShadow: isHighlighted
           ? `0 0 0 3px ${d.group.color}77, 0 10px 28px ${d.group.color}28`
@@ -157,29 +183,54 @@ export const ComponentGroupNode: React.FC<NodeProps> = React.memo(({ data, selec
         className="cg-treemap-body"
         style={{ position: 'relative', width: innerW, height: innerH, margin: PAD }}
       >
-        {rects.map((r) => (
-          <div
-            key={r.item.id}
-            className="cg-treemap-tile"
-            style={{
-              left: r.x + 1,
-              top: r.y + 1,
-              width: Math.max(0, r.width - 2),
-              height: Math.max(0, r.height - 2),
-              background: `${d.group.color}22`,
-              borderColor: `${d.group.color}88`,
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              postToHost({ type: 'OPEN_IN_EDITOR', fileId: r.item.id });
-            }}
-            title={`${r.item.id} (${r.item.value} LOC) — click to open file`}
-          >
-            {r.width >= 42 && r.height >= 16 && (
-              <div className="cg-tile-label">{r.item.label}</div>
-            )}
-          </div>
-        ))}
+        {rects.map((r) => {
+          const ds = r.item.diffStatus;
+          const tileBg =
+            ds === 'added'
+              ? 'var(--cg-diff-added-bg)'
+              : ds === 'deleted'
+                ? 'var(--cg-diff-deleted-bg)'
+                : ds === 'modified'
+                  ? 'var(--cg-diff-modified-bg)'
+                  : `${d.group.color}22`;
+          const tileBorder =
+            ds === 'added'
+              ? 'var(--cg-added)'
+              : ds === 'deleted'
+                ? 'var(--cg-deleted)'
+                : ds === 'modified'
+                  ? 'var(--cg-modified)'
+                  : `${d.group.color}88`;
+          return (
+            <div
+              key={r.item.id}
+              className={`cg-treemap-tile ${ds ? `cg-tile-diff-${ds}` : ''}`}
+              style={{
+                left: r.x + 1,
+                top: r.y + 1,
+                width: Math.max(0, r.width - 2),
+                height: Math.max(0, r.height - 2),
+                background: tileBg,
+                borderColor: tileBorder,
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                postToHost({ type: 'OPEN_IN_EDITOR', fileId: r.item.id });
+              }}
+              title={`${r.item.id}${ds ? ` [${ds.toUpperCase()}]` : ''} (${r.item.value} LOC) — click to open file`}
+            >
+              {r.width >= 42 && r.height >= 16 && (
+                <div
+                  className="cg-tile-label"
+                  style={{ textDecoration: ds === 'deleted' ? 'line-through' : undefined }}
+                >
+                  {ds === 'added' ? '+ ' : ds === 'deleted' ? '- ' : ''}
+                  {r.item.label}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {d.externalIn && d.externalIn.length > 0 && (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkspaceGraphIR, WireTie } from '@codegraph/shared';
+import type { FileDiffSummary, GraphDiffResult, WorkspaceGraphIR, WireTie } from '@codegraph/shared';
 import {
   buildFileSymbolTreemapItems,
   computeSquarifiedTreemap,
@@ -54,6 +54,38 @@ describe('Squarified Treemap & Proportional Area Sizing', () => {
 
     const engineRect = rects.find((r) => r.item.label === 'Engine')!;
     expect(engineRect.width * engineRect.height).toBeCloseTo(300 * 200 * 0.5, 0);
+  });
+
+  it('marks added/modified/removed symbols and appends tombstone tiles for removed symbols', () => {
+    const file = {
+      id: 'src/math.ts',
+      dirId: 'src',
+      name: 'math.ts',
+      language: 'typescript' as const,
+      contentHash: 'v2',
+      metrics: { loc: 40, symbolCount: 2, inDegree: 0, outDegree: 0 },
+      symbols: [
+        { id: 'src/math.ts::add', name: 'add', kind: 'function' as const, exported: true, startLine: 1, endLine: 10 },
+        { id: 'src/math.ts::mul', name: 'mul', kind: 'function' as const, exported: true, startLine: 12, endLine: 25 },
+      ],
+    };
+    const diff: FileDiffSummary = {
+      fileId: 'src/math.ts',
+      status: 'modified',
+      linesAdded: 14,
+      linesRemoved: 8,
+      addedSymbols: ['mul'],
+      modifiedSymbols: ['add'],
+      removedSymbols: ['sub'],
+      removedSymbolNodes: [
+        { id: 'src/math.ts::sub', name: 'sub', kind: 'function', exported: true, startLine: 12, endLine: 19 },
+      ],
+    };
+
+    const items = buildFileSymbolTreemapItems(file, diff);
+    expect(items.find((i) => i.label === 'mul')?.diffStatus).toBe('added');
+    expect(items.find((i) => i.label === 'add')?.diffStatus).toBe('modified');
+    expect(items.find((i) => i.label === 'sub')?.diffStatus).toBe('deleted');
   });
 });
 
@@ -303,6 +335,159 @@ describe('Scoped Directory & Component Expanded Views', () => {
     const far = project({ kind: 'directory', dirId: 'far', label: 'far' });
     expect(far.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id)).toEqual([
       'comp:far/x.ts',
+    ]);
+  });
+
+  it('filters to only diffed components, directories, and files across root, directory, and component views', () => {
+    const dir = (id: string, parentId: string | null, children: string[], files: string[]) => ({
+      id,
+      parentId,
+      name: id === '' ? 'demo' : id.split('/').pop()!,
+      fileCount: files.length,
+      childDirIds: children,
+      childFileIds: files,
+      aggregatedMetrics: { loc: 100, symbolCount: 1, inDegree: 0, outDegree: 0 },
+    });
+    const file = (id: string, dirId: string, loc: number) => ({
+      id,
+      dirId,
+      name: id.split('/').pop()!,
+      language: 'typescript' as const,
+      contentHash: id,
+      metrics: { loc, symbolCount: 1, inDegree: 0, outDegree: 0 },
+      symbols: [],
+    });
+    const edge = (source: string, target: string) => ({
+      id: `${source}->${target}`,
+      source,
+      target,
+      kind: 'import' as const,
+      provenance: 'static' as const,
+      symbols: [{ symbolName: 'x', sourceLine: 1 }],
+    });
+
+    const graph: WorkspaceGraphIR = {
+      version: 1,
+      workspaceName: 'demo',
+      generatedAt: 0,
+      directories: {
+        '': dir('', null, ['src', 'lib', 'far'], []),
+        src: dir('src', '', ['src/changedSub', 'src/cleanSub'], ['src/a.ts', 'src/b.ts']),
+        'src/changedSub': dir('src/changedSub', 'src', [], ['src/changedSub/mod.ts']),
+        'src/cleanSub': dir('src/cleanSub', 'src', [], ['src/cleanSub/stay.ts']),
+        lib: dir('lib', '', [], ['lib/shared.ts', 'lib/other.ts']),
+        far: dir('far', '', [], ['far/x.ts', 'far/y.ts', 'far/z.ts']),
+      },
+      files: {
+        'src/a.ts': file('src/a.ts', 'src', 50),
+        'src/b.ts': file('src/b.ts', 'src', 50),
+        'src/changedSub/mod.ts': file('src/changedSub/mod.ts', 'src/changedSub', 30),
+        'src/cleanSub/stay.ts': file('src/cleanSub/stay.ts', 'src/cleanSub', 30),
+        'lib/shared.ts': file('lib/shared.ts', 'lib', 100),
+        'lib/other.ts': file('lib/other.ts', 'lib', 40),
+        'far/x.ts': file('far/x.ts', 'far', 60),
+        'far/y.ts': file('far/y.ts', 'far', 40),
+        'far/z.ts': file('far/z.ts', 'far', 40),
+      },
+      edges: {
+        'src/a.ts->lib/shared.ts': edge('src/a.ts', 'lib/shared.ts'),
+        'src/b.ts->lib/shared.ts': edge('src/b.ts', 'lib/shared.ts'),
+        'src/a.ts->lib/other.ts': edge('src/a.ts', 'lib/other.ts'),
+        'src/b.ts->lib/other.ts': edge('src/b.ts', 'lib/other.ts'),
+        'far/y.ts->far/x.ts': edge('far/y.ts', 'far/x.ts'),
+        'far/z.ts->far/x.ts': edge('far/z.ts', 'far/x.ts'),
+      },
+    };
+
+    const view = createDefaultView('default');
+    const grouping = computeComponentGroups(graph, true, {}, new Set());
+    expect(grouping.groups.length).toBe(2);
+
+    const diffResult: GraphDiffResult = {
+      source: { kind: 'git-working-tree' },
+      computedAt: 0,
+      files: {
+        'lib/shared.ts': {
+          fileId: 'lib/shared.ts',
+          status: 'modified',
+          linesAdded: 5,
+          linesRemoved: 2,
+          addedSymbols: ['newFn'],
+          modifiedSymbols: [],
+          removedSymbols: ['oldFn'],
+        },
+        'src/changedSub/mod.ts': {
+          fileId: 'src/changedSub/mod.ts',
+          status: 'added',
+          linesAdded: 30,
+          linesRemoved: 0,
+          addedSymbols: ['mod'],
+          modifiedSymbols: [],
+          removedSymbols: [],
+        },
+        'src/deleted.ts': {
+          fileId: 'src/deleted.ts',
+          status: 'deleted',
+          linesAdded: 0,
+          linesRemoved: 20,
+          addedSymbols: [],
+          modifiedSymbols: [],
+          removedSymbols: ['gone'],
+        },
+      },
+      edges: {},
+      tombstoneFiles: {
+        'src/deleted.ts': file('src/deleted.ts', 'src', 20),
+      },
+    };
+
+    const project = (scope: Parameters<typeof projectGraphForScope>[0]['scope']) =>
+      projectGraphForScope({
+        graph,
+        view,
+        scope,
+        componentGrouping: grouping,
+        diffResult,
+        diffOnlyFilter: true,
+        searchQuery: '',
+        lod: 2,
+        hoveredGroupId: null,
+        slashFlow: null,
+      });
+
+    // 1. Root view: only diffed component group (comp:lib/other.ts contains lib/shared.ts) and dir:src
+    const root = project({ kind: 'root', label: 'demo' });
+    const rootCompIds = root.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id);
+    expect(rootCompIds).toEqual(['comp:lib/other.ts']);
+    expect(root.nodes.some((n) => n.id === 'comp:far/x.ts')).toBe(false);
+    expect(root.nodes.filter((n) => n.type === 'directory').map((n) => n.id)).toEqual(['dir:src']);
+    const compNode = root.nodes.find((n) => n.id === 'comp:lib/other.ts')!;
+    expect((compNode.data as { diffStatus?: string }).diffStatus).toBe('modified');
+
+    // 2. Expanded directory view (src): only diffed subdir, diffed component, and deleted tombstone file
+    const dirView = project({ kind: 'directory', dirId: 'src', label: 'src' });
+    expect(dirView.nodes.filter((n) => n.type === 'directory').map((n) => n.id)).toEqual([
+      'dir:src/changedSub',
+    ]);
+    expect(dirView.nodes.some((n) => n.id === 'dir:src/cleanSub')).toBe(false);
+    const changedSubNode = dirView.nodes.find((n) => n.id === 'dir:src/changedSub')!;
+    expect((changedSubNode.data as { diffStatus?: string }).diffStatus).toBe('added');
+    expect(dirView.nodes.filter((n) => n.type === 'file').map((n) => n.id)).toEqual([
+      'src/deleted.ts',
+    ]);
+    expect(dirView.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id)).toEqual([
+      'comp:lib/other.ts',
+    ]);
+
+    // 3. Expanded component view: only the diffed member file (lib/shared.ts), not unchanged lib/other.ts
+    const compView = project({
+      kind: 'component',
+      groupId: 'comp:lib/other.ts',
+      label: 'Component: lib',
+      color: '#10b981',
+    });
+    expect(compView.nodes.filter((n) => n.type === 'file').map((n) => n.id)).toEqual([
+      'lib/shared.ts',
     ]);
   });
 });

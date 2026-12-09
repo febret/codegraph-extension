@@ -128,4 +128,8 @@ export class GitDiffProvider {
   async getFileAtRef(fileId: string, ref: string): Promise<string | null> {
     return this.runGit(['show', `${ref}:${fileId}`]);
   }
+
+  async getFileAtIndex(fileId: string): Promise<string | null> {
+    return this.runGit(['show', `:${fileId}`]);
+  }
 }

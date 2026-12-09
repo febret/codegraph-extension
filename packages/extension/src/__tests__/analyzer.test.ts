@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AnalyzerService } from '../analysis/analyzer-service.js';
-import { diffGraphs } from '../diff/structural-differ.js';
+import { diffFromGitChanges, diffGraphs, type GitFileSymbolDetail } from '../diff/structural-differ.js';
 import { ViewStore } from '../persistence/view-store.js';
 import { createDefaultView } from '@codegraph/shared';
 
@@ -93,6 +93,60 @@ describe('CodeGraph Multi-Language Analyzer, Diff & Persistence', () => {
       expect(diff.files['src/ts/app.ts']?.blastRadiusHop).toBe(1);
       expect(diff.files['src/cpp/vec.cpp']?.status).toBe('deleted');
       expect(diff.tombstoneFiles['src/cpp/vec.cpp']).toBeDefined();
+
+      // Git diff symbol extraction (added, modified, removed symbols + deleted tombstone symbols)
+      const oldMathSrc =
+        'export function add(a: number, b: number) { return a + b; }\nexport class Calculator {\n  compute(x: number) { return add(x, 1); }\n}\n';
+      const newMathSrc =
+        'export function add(a: number, b: number) { return a + b + 0; }\nexport function mul(a: number, b: number) { return a * b; }\n';
+      const oldVecSrc =
+        '#include "vec.hpp"\nfloat dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }\n';
+
+      const parsedOldMath = await analyzer.extractSymbolsFromSource('src/ts/math.ts', oldMathSrc);
+      const parsedNewMath = await analyzer.extractSymbolsFromSource('src/ts/math.ts', newMathSrc);
+      const parsedOldVec = await analyzer.extractSymbolsFromSource('src/cpp/vec.cpp', oldVecSrc);
+
+      const details = new Map<string, GitFileSymbolDetail>([
+        [
+          'src/ts/math.ts',
+          {
+            baseSymbols: parsedOldMath?.symbols,
+            baseContent: oldMathSrc,
+            currentSymbols: parsedNewMath?.symbols,
+            currentContent: newMathSrc,
+          },
+        ],
+        [
+          'src/cpp/vec.cpp',
+          {
+            baseSymbols: parsedOldVec?.symbols,
+            baseLoc: parsedOldVec?.loc,
+            baseLanguage: parsedOldVec?.language,
+            baseContent: oldVecSrc,
+          },
+        ],
+      ]);
+
+      const gitDiff = diffFromGitChanges(
+        current,
+        [
+          { fileId: 'src/ts/math.ts', status: 'modified', linesAdded: 2, linesRemoved: 4 },
+          { fileId: 'src/cpp/vec.cpp', status: 'deleted', linesAdded: 0, linesRemoved: 2 },
+        ],
+        { kind: 'git-working-tree' },
+        0,
+        details
+      );
+
+      expect(gitDiff.files['src/ts/math.ts']?.addedSymbols).toContain('mul');
+      expect(gitDiff.files['src/ts/math.ts']?.modifiedSymbols).toContain('add');
+      expect(gitDiff.files['src/ts/math.ts']?.removedSymbols).toContain('Calculator');
+      expect(gitDiff.files['src/ts/math.ts']?.removedSymbolNodes?.map((s) => s.name)).toContain(
+        'Calculator'
+      );
+      expect(gitDiff.files['src/cpp/vec.cpp']?.removedSymbols).toContain('dot');
+      expect(gitDiff.tombstoneFiles['src/cpp/vec.cpp']?.symbols.map((s) => s.name)).toContain('dot');
+      expect(gitDiff.tombstoneFiles['src/cpp/vec.cpp']?.language).toBe('cpp');
 
       // Persistence check (.codegraph/default.json)
       const store = new ViewStore(tmpDir);

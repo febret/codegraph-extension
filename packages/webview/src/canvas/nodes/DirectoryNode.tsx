@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { EyeOff, Folder, Maximize2, Pin } from 'lucide-react';
-import type { DirectoryNodeIR, FileNodeIR, SizeMetric } from '@codegraph/shared';
+import type { DirectoryNodeIR, FileDiffSummary, FileNodeIR, SizeMetric } from '@codegraph/shared';
 import { useCanvasStore } from '../../store/canvas-store';
 import { postToHost } from '../../bridge/vscode-api';
 import { computeSquarifiedTreemap, type TreemapItem } from '../treemap';
@@ -20,7 +20,8 @@ export interface DirectoryNodeData {
   capped?: boolean;
   pinned?: boolean;
   dimmed?: boolean;
-  diffStatus?: 'added' | 'modified' | 'deleted';
+  diffStatus?: 'added' | 'modified' | 'deleted' | 'blast';
+  diffByFile?: Record<string, FileDiffSummary>;
   componentPins?: NodeComponentPin[];
   externalIn?: ExternalArrowItem[];
   externalOut?: ExternalArrowItem[];
@@ -54,14 +55,27 @@ export const DirectoryNode: React.FC<NodeProps> = React.memo(({ data, selected }
   const innerH = Math.max(30, d.height - DIR_HEADER_H - DIR_PAD * 2);
 
   const fileRects = useMemo(() => {
-    const items: TreemapItem[] = d.descendantFiles.slice(0, 48).map((f) => ({
-      id: f.id,
-      label: f.name,
-      value: Math.max(1, f.metrics.loc),
-      kind: 'file',
-    }));
+    const ordered = d.diffByFile
+      ? [...d.descendantFiles].sort((a, b) => {
+          const da = d.diffByFile?.[a.id] ? 1 : 0;
+          const db = d.diffByFile?.[b.id] ? 1 : 0;
+          return db - da;
+        })
+      : d.descendantFiles;
+    const items: TreemapItem[] = ordered.slice(0, 48).map((f) => {
+      const fd = d.diffByFile?.[f.id];
+      const status =
+        fd && fd.status !== 'unchanged' ? fd.status : undefined;
+      return {
+        id: f.id,
+        label: f.name,
+        value: Math.max(1, f.metrics.loc),
+        kind: 'file',
+        diffStatus: status,
+      };
+    });
     return computeSquarifiedTreemap(items, innerW, innerH);
-  }, [d.descendantFiles, innerW, innerH]);
+  }, [d.descendantFiles, d.diffByFile, innerW, innerH]);
 
   const fileLangMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -153,21 +167,46 @@ export const DirectoryNode: React.FC<NodeProps> = React.memo(({ data, selected }
         {fileRects.map((r) => {
           const color = fileLangMap.get(r.item.id) ?? '#3b82f6';
           const showLabel = r.width >= 48 && r.height >= 18;
+          const ds = r.item.diffStatus;
+          const tileBg =
+            ds === 'added'
+              ? 'var(--cg-diff-added-bg)'
+              : ds === 'deleted'
+                ? 'var(--cg-diff-deleted-bg)'
+                : ds === 'modified'
+                  ? 'var(--cg-diff-modified-bg)'
+                  : `${color}26`;
+          const tileBorder =
+            ds === 'added'
+              ? 'var(--cg-added)'
+              : ds === 'deleted'
+                ? 'var(--cg-deleted)'
+                : ds === 'modified'
+                  ? 'var(--cg-modified)'
+                  : `${color}88`;
           return (
             <div
               key={r.item.id}
-              className="cg-treemap-tile"
+              className={`cg-treemap-tile ${ds ? `cg-tile-diff-${ds}` : ''}`}
               style={{
                 left: r.x + 1,
                 top: r.y + 1,
                 width: Math.max(0, r.width - 2),
                 height: Math.max(0, r.height - 2),
-                background: `${color}26`,
-                borderColor: `${color}88`,
+                background: tileBg,
+                borderColor: tileBorder,
               }}
-              title={`${r.item.id} (${r.item.value} LOC) — double-click folder to open view`}
+              title={`${r.item.id}${ds ? ` [${ds.toUpperCase()}]` : ''} (${r.item.value} LOC) — double-click folder to open view`}
             >
-              {showLabel && <div className="cg-tile-label">{r.item.label}</div>}
+              {showLabel && (
+                <div
+                  className="cg-tile-label"
+                  style={{ textDecoration: ds === 'deleted' ? 'line-through' : undefined }}
+                >
+                  {ds === 'added' ? '+ ' : ds === 'deleted' ? '- ' : ''}
+                  {r.item.label}
+                </div>
+              )}
             </div>
           );
         })}

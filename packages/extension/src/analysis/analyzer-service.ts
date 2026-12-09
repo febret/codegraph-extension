@@ -65,6 +65,23 @@ export class AnalyzerService {
     return this.currentGraph;
   }
 
+  async extractSymbolsFromSource(
+    relPath: string,
+    source: string
+  ): Promise<{ loc: number; symbols: FileNodeIR['symbols']; language: LanguageId } | null> {
+    const language = detectLanguage(relPath);
+    if (!language) return null;
+    await this.pool.init();
+    const tree = await this.pool.parse(language, relPath, source);
+    const extraction = extractFromSyntaxTree(language, relPath, tree, source);
+    tree?.delete();
+    return {
+      loc: extraction.loc,
+      symbols: extraction.symbols,
+      language,
+    };
+  }
+
   async analyzeWorkspace(options: { maxFiles?: number; excludeGlobs?: string[] } = {}): Promise<WorkspaceGraphIR> {
     if (this.cache) {
       await this.cache.load();

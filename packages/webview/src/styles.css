@@ -11,6 +11,15 @@
   --cg-modified: #f59e0b;
   --cg-deleted: #ef4444;
   --cg-blast: #38bdf8;
+  --cg-diff-added-bg: rgba(34, 197, 94, 0.34);
+  --cg-diff-deleted-bg: rgba(239, 68, 68, 0.34);
+  --cg-diff-modified-bg: linear-gradient(
+    135deg,
+    rgba(34, 197, 94, 0.28) 0%,
+    rgba(34, 197, 94, 0.28) 50%,
+    rgba(239, 68, 68, 0.28) 50%,
+    rgba(239, 68, 68, 0.28) 100%
+  );
   --cg-dir-border: #64748b;
   --cg-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   --cg-zoom: 1;
@@ -43,6 +52,15 @@
   --cg-modified: #d97706;
   --cg-deleted: #dc2626;
   --cg-blast: #0284c7;
+  --cg-diff-added-bg: rgba(22, 163, 74, 0.24);
+  --cg-diff-deleted-bg: rgba(220, 38, 38, 0.24);
+  --cg-diff-modified-bg: linear-gradient(
+    135deg,
+    rgba(22, 163, 74, 0.22) 0%,
+    rgba(22, 163, 74, 0.22) 50%,
+    rgba(220, 38, 38, 0.22) 50%,
+    rgba(220, 38, 38, 0.22) 100%
+  );
   --cg-dir-border: #94a3b8;
   --cg-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
 }
@@ -465,27 +483,37 @@ body,
 
 /* Diff & Highlight States */
 .cg-dir-node.diff-added,
+.cg-component-node.diff-added,
 .cg-file-node.diff-added {
   border-color: var(--cg-added);
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
 }
 
 .cg-dir-node.diff-modified,
+.cg-component-node.diff-modified,
 .cg-file-node.diff-modified {
   border-color: var(--cg-modified);
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
 }
 
+.cg-dir-node.diff-deleted,
+.cg-component-node.diff-deleted,
 .cg-file-node.diff-deleted {
   border-color: var(--cg-deleted);
   border-style: dashed;
-  opacity: 0.82;
+  opacity: 0.85;
 }
 
+.cg-dir-node.diff-blast,
+.cg-component-node.diff-blast,
 .cg-file-node.diff-blast {
   border-color: var(--cg-blast);
   border-style: dashed;
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.cg-treemap-tile.cg-tile-diff-deleted {
+  border-style: dashed;
 }
 
 .cg-pin-highlight {

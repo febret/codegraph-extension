@@ -250,14 +250,13 @@ const GraphCanvasInner: React.FC = () => {
     slashFlow,
   ]);
 
-  // Component groups shown in the current view (expanded views only show groups touching the scope)
+  // Component groups shown in the current view (filtered by scope and Diff Only mode)
   const visibleComponentGroups = useMemo(() => {
-    if (activeScope.kind === 'root') return componentGrouping.groups;
     const ids = new Set(
       projected.nodes.filter((n) => n.type === 'componentGroup').map((n) => n.id)
     );
     return componentGrouping.groups.filter((g) => ids.has(g.id));
-  }, [componentGrouping.groups, projected.nodes, activeScope.kind]);
+  }, [componentGrouping.groups, projected.nodes]);
 
   // Local controlled React Flow nodes state prevents drag flickering while syncing projection cleanly
   const [rfNodes, setRfNodes] = useState<Node[]>(projected.nodes);
@@ -328,14 +327,14 @@ const GraphCanvasInner: React.FC = () => {
     });
   }, [projected.nodes]);
 
-  // Fit view smoothly when switching between Root / Directory / Component scopes
+  // Fit view smoothly when switching between Root / Directory / Component scopes or toggling Diff filter
   useEffect(() => {
     if (useCanvasStore.getState().pendingFocusFileId) return;
     const t = setTimeout(() => {
       frameGraphRef.current(0.12, 240);
     }, 60);
     return () => clearTimeout(t);
-  }, [activeScopeKey]);
+  }, [activeScopeKey, diffOnlyFilter, diffResult]);
 
   // Focus file requested from VS Code Explorer click (auto-switches into containing component or directory view)
   useEffect(() => {

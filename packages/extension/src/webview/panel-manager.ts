@@ -12,7 +12,11 @@ import { AnalyzerService } from '../analysis/analyzer-service.js';
 import { enrichFilesWithLsp } from '../analysis/lsp/lsp-enricher.js';
 import { GitDiffProvider } from '../diff/git-diff-provider.js';
 import { SnapshotManager } from '../diff/snapshot-manager.js';
-import { diffFromGitChanges, diffGraphs } from '../diff/structural-differ.js';
+import {
+  diffFromGitChanges,
+  diffGraphs,
+  type GitFileSymbolDetail,
+} from '../diff/structural-differ.js';
 import { ViewStore } from '../persistence/view-store.js';
 
 function getThemeKind(): ThemeKind {
@@ -33,7 +37,7 @@ export class CodeGraphPanelManager {
   private snapshots: SnapshotManager;
   private viewStore: ViewStore;
   private activeDiffSource: DiffSource | null = null;
-  private activeBlastDepth = 1;
+  private activeBlastDepth = 0;
   private activeViewName = 'default';
   private pendingFocusFileId: string | null = null;
   private suppressNextEditorFocusUntil = 0;
@@ -359,7 +363,57 @@ export class CodeGraphPanelManager {
     }
 
     const changes = await this.gitDiff.getChangedFiles(source);
-    const diff = diffFromGitChanges(graph, changes, source, blastDepth);
+    const baseRef = source.kind === 'git-ref' ? source.baseRef : 'HEAD';
+    const fileDetails = new Map<string, GitFileSymbolDetail>();
+
+    await Promise.all(
+      changes.map(async (ch) => {
+        const detail: GitFileSymbolDetail = {};
+
+        if (ch.status === 'modified' || ch.status === 'deleted') {
+          const baseContent = await this.gitDiff.getFileAtRef(ch.fileId, baseRef);
+          if (baseContent !== null) {
+            detail.baseContent = baseContent;
+            const parsedBase = await this.analyzer.extractSymbolsFromSource(ch.fileId, baseContent);
+            if (parsedBase) {
+              detail.baseSymbols = parsedBase.symbols;
+              detail.baseLoc = parsedBase.loc;
+              detail.baseLanguage = parsedBase.language;
+            }
+          }
+        }
+
+        if (ch.status === 'modified' || ch.status === 'added') {
+          if (source.kind === 'git-staged') {
+            const stagedContent = await this.gitDiff.getFileAtIndex(ch.fileId);
+            if (stagedContent !== null) {
+              detail.currentContent = stagedContent;
+              const parsedStaged = await this.analyzer.extractSymbolsFromSource(
+                ch.fileId,
+                stagedContent
+              );
+              if (parsedStaged) {
+                detail.currentSymbols = parsedStaged.symbols;
+              }
+            }
+          } else {
+            detail.currentSymbols = graph.files[ch.fileId]?.symbols;
+            try {
+              detail.currentContent = await fs.readFile(
+                path.join(this.workspaceRoot, ch.fileId),
+                'utf8'
+              );
+            } catch {
+              detail.currentContent = null;
+            }
+          }
+        }
+
+        fileDetails.set(ch.fileId, detail);
+      })
+    );
+
+    const diff = diffFromGitChanges(graph, changes, source, blastDepth, fileDetails);
     this.postMessage({ type: 'DIFF_RESULT', diff });
   }
 

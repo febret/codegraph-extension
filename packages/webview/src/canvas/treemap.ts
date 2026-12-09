@@ -1,4 +1,4 @@
-import type { FileNodeIR, SymbolKind } from '@codegraph/shared';
+import type { FileDiffSummary, FileNodeIR, SymbolKind, SymbolDef } from '@codegraph/shared';
 
 export interface TreemapItem {
   id: string;
@@ -126,27 +126,14 @@ export function computeSquarifiedTreemap(
   return rects;
 }
 
-/**
- * Builds TreemapItems for a file node's symbol containers, plus a subtle muted
- * "top-level / module" tile when >10% of the file's LOC sits outside named symbols.
- */
-export function buildFileSymbolTreemapItems(
-  file: FileNodeIR,
-  addedSymbols?: Set<string>,
-  removedSymbols?: Set<string>
-): TreemapItem[] {
-  const items: TreemapItem[] = [];
-  let coveredLines = 0;
-
-  // Deduplicate nested symbols whose line range is completely inside a larger container
-  // so area sums accurately reflect real LOC without double-counting methods inside classes
-  const sorted = [...file.symbols].sort((a, b) => {
+function selectTopContainers(symbols: SymbolDef[]): SymbolDef[] {
+  const sorted = [...symbols].sort((a, b) => {
     const spanA = Math.max(1, a.endLine - a.startLine + 1);
     const spanB = Math.max(1, b.endLine - b.startLine + 1);
     return spanB - spanA;
   });
 
-  const topContainers: typeof file.symbols = [];
+  const topContainers: SymbolDef[] = [];
   for (const sym of sorted) {
     const insideParent = topContainers.some(
       (p) => sym.startLine >= p.startLine && sym.endLine <= p.endLine && sym.id !== p.id
@@ -155,10 +142,48 @@ export function buildFileSymbolTreemapItems(
       topContainers.push(sym);
     }
   }
+  return topContainers;
+}
+
+/**
+ * Builds TreemapItems for a file node's symbol containers, plus a subtle muted
+ * "top-level / module" tile when >10% of the file's LOC sits outside named symbols.
+ * When diff info is provided, marks added/modified/removed symbols and appends
+ * red tombstone tiles for symbols removed from a modified file.
+ */
+export function buildFileSymbolTreemapItems(
+  file: FileNodeIR,
+  diff?: FileDiffSummary
+): TreemapItem[] {
+  const items: TreemapItem[] = [];
+  let coveredLines = 0;
+
+  const addedSymbols = diff ? new Set(diff.addedSymbols) : undefined;
+  const modifiedSymbols = diff ? new Set(diff.modifiedSymbols) : undefined;
+  const removedSymbols = diff ? new Set(diff.removedSymbols) : undefined;
+  const isWholeFileAdded = diff?.status === 'added';
+  const isWholeFileDeleted = diff?.status === 'deleted';
+
+  // Deduplicate nested symbols whose line range is completely inside a larger container
+  // so area sums accurately reflect real LOC without double-counting methods inside classes
+  const topContainers = selectTopContainers(file.symbols);
+  const existingNames = new Set(topContainers.map((s) => s.name));
 
   for (const sym of topContainers) {
     const loc = Math.max(1, sym.endLine - sym.startLine + 1);
     coveredLines += loc;
+    const diffStatus: TreemapItem['diffStatus'] = isWholeFileAdded
+      ? 'added'
+      : isWholeFileDeleted
+        ? 'deleted'
+        : addedSymbols?.has(sym.name)
+          ? 'added'
+          : removedSymbols?.has(sym.name)
+            ? 'deleted'
+            : modifiedSymbols?.has(sym.name)
+              ? 'modified'
+              : undefined;
+
     items.push({
       id: sym.id,
       label: sym.name,
@@ -167,12 +192,40 @@ export function buildFileSymbolTreemapItems(
       line: sym.startLine,
       endLine: sym.endLine,
       exported: sym.exported,
-      diffStatus: addedSymbols?.has(sym.name)
-        ? 'added'
-        : removedSymbols?.has(sym.name)
-          ? 'deleted'
-          : undefined,
+      diffStatus,
     });
+  }
+
+  // Append removed symbols from a modified file as red tombstone tiles so removals are visible
+  if (diff && diff.status === 'modified') {
+    const addedRemovedNames = new Set<string>();
+    if (diff.removedSymbolNodes && diff.removedSymbolNodes.length > 0) {
+      const removedTop = selectTopContainers(diff.removedSymbolNodes);
+      for (const sym of removedTop) {
+        if (existingNames.has(sym.name) || addedRemovedNames.has(sym.name)) continue;
+        addedRemovedNames.add(sym.name);
+        const loc = Math.max(1, sym.endLine - sym.startLine + 1);
+        items.push({
+          id: `${sym.id}::__removed__`,
+          label: sym.name,
+          value: loc,
+          kind: sym.kind,
+          exported: sym.exported,
+          diffStatus: 'deleted',
+        });
+      }
+    }
+    for (const symName of diff.removedSymbols) {
+      if (existingNames.has(symName) || addedRemovedNames.has(symName)) continue;
+      addedRemovedNames.add(symName);
+      items.push({
+        id: `${file.id}::${symName}::__removed__`,
+        label: symName,
+        value: Math.max(4, Math.round(file.metrics.loc / Math.max(4, topContainers.length + 2))),
+        kind: 'function',
+        diffStatus: 'deleted',
+      });
+    }
   }
 
   const totalLoc = Math.max(1, file.metrics.loc);
@@ -184,6 +237,7 @@ export function buildFileSymbolTreemapItems(
       value: totalLoc,
       kind: 'top-level',
       line: 1,
+      diffStatus: isWholeFileAdded ? 'added' : isWholeFileDeleted ? 'deleted' : undefined,
     });
   } else if (uncovered / totalLoc > 0.1) {
     items.push({
@@ -192,6 +246,7 @@ export function buildFileSymbolTreemapItems(
       value: uncovered,
       kind: 'top-level',
       line: 1,
+      diffStatus: isWholeFileAdded ? 'added' : isWholeFileDeleted ? 'deleted' : undefined,
     });
   }
 

@@ -1,6 +1,8 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import type {
   CodeGraphViewFile,
+  DirectoryNodeIR,
+  FileDiffSummary,
   FileNodeIR,
   GraphDiffResult,
   WireTie,
@@ -118,6 +120,38 @@ export function projectGraphForScope(params: {
     return Boolean(diffResult.files[fileId]);
   };
 
+  const computeAggregateDiff = (
+    files: FileNodeIR[]
+  ): {
+    diffStatus?: 'added' | 'modified' | 'deleted' | 'blast';
+    diffByFile?: Record<string, FileDiffSummary>;
+  } => {
+    if (!diffResult) return {};
+    const diffByFile: Record<string, FileDiffSummary> = {};
+    let hasAdded = false;
+    let hasModified = false;
+    let hasDeleted = false;
+    let hasBlast = false;
+    for (const f of files) {
+      const fd = diffResult.files[f.id];
+      if (!fd) continue;
+      diffByFile[f.id] = fd;
+      if (fd.status === 'modified') hasModified = true;
+      else if (fd.status === 'added') hasAdded = true;
+      else if (fd.status === 'deleted') hasDeleted = true;
+      else if (fd.blastRadiusHop) hasBlast = true;
+    }
+    let diffStatus: 'added' | 'modified' | 'deleted' | 'blast' | undefined;
+    if (hasModified || (hasAdded && hasDeleted)) diffStatus = 'modified';
+    else if (hasAdded) diffStatus = 'added';
+    else if (hasDeleted) diffStatus = 'deleted';
+    else if (hasBlast) diffStatus = 'blast';
+    return {
+      diffStatus,
+      diffByFile: Object.keys(diffByFile).length > 0 ? diffByFile : undefined,
+    };
+  };
+
   // Files that belong to the active scope (used to decide which component groups are relevant)
   const scopeFileIds = new Set<string>();
   if (scope.kind === 'root') {
@@ -137,10 +171,15 @@ export function projectGraphForScope(params: {
    * Component groups rendered as their own nodes in this view.
    * Root shows every group; expanded directory views only show groups that actually touch
    * the directory (a member inside it, or a consumer inside it).
+   * When Diff Only is active, only component groups containing diffed member files are shown.
    */
   const visibleGroupIds = new Set<string>();
   for (const group of componentGrouping.groups) {
     if (hiddenSet.has(group.id)) continue;
+    if (diffOnlyFilter && diffResult) {
+      const hasDiffMember = group.memberFileIds.some((id) => Boolean(diffResult.files[id]));
+      if (!hasDiffMember) continue;
+    }
     if (scope.kind === 'root') {
       visibleGroupIds.add(group.id);
     } else if (scope.kind === 'directory') {
@@ -183,6 +222,7 @@ export function projectGraphForScope(params: {
       const pins = componentGrouping.pinsByConsumer.get(f.id);
       if (!pins) continue;
       for (const p of pins) {
+        if (!visibleGroupIds.has(p.groupId)) continue;
         const existing = merged.get(p.groupId);
         if (existing) {
           for (const s of p.symbols) {
@@ -202,6 +242,57 @@ export function projectGraphForScope(params: {
     return [...merged.values()];
   };
 
+  const getVisibleFilePins = (fileId: string): NodeComponentPin[] =>
+    (componentGrouping.pinsByConsumer.get(fileId) ?? []).filter((p) =>
+      visibleGroupIds.has(p.groupId)
+    );
+
+  const getOrSynthesizeDir = (dirId: string, descFiles: FileNodeIR[]): DirectoryNodeIR => {
+    const existing = graph.directories[dirId];
+    if (existing) return existing;
+    const parentRaw = dirId.includes('/') ? dirId.slice(0, dirId.lastIndexOf('/')) : '';
+    const name = dirId.includes('/') ? dirId.slice(dirId.lastIndexOf('/') + 1) : dirId;
+    return {
+      id: dirId,
+      parentId: dirId === '' ? null : parentRaw,
+      name,
+      fileCount: descFiles.length,
+      childDirIds: [],
+      childFileIds: descFiles.filter((f) => f.dirId === dirId).map((f) => f.id),
+      aggregatedMetrics: {
+        loc: descFiles.reduce((acc, f) => acc + f.metrics.loc, 0),
+        symbolCount: descFiles.reduce((acc, f) => acc + f.metrics.symbolCount, 0),
+        inDegree: 0,
+        outDegree: 0,
+      },
+    };
+  };
+
+  const getDirectChildDirIds = (parentDirId: string): string[] => {
+    const dirIds = new Set<string>(graph.directories[parentDirId]?.childDirIds ?? []);
+    const prefix = parentDirId === '' ? '' : `${parentDirId}/`;
+    for (const f of Object.values(allFiles)) {
+      if (!f.dirId) continue;
+      if (parentDirId === '') {
+        const firstSeg = f.dirId.split('/')[0];
+        if (firstSeg) dirIds.add(firstSeg);
+      } else if (f.dirId.startsWith(prefix)) {
+        const rest = f.dirId.slice(prefix.length);
+        const nextSeg = rest.split('/')[0];
+        if (nextSeg) dirIds.add(`${parentDirId}/${nextSeg}`);
+      }
+    }
+    return [...dirIds].sort();
+  };
+
+  const getDirectChildFileIds = (parentDirId: string): string[] => {
+    const fileIds = new Set<string>(graph.directories[parentDirId]?.childFileIds ?? []);
+    for (const f of Object.values(allFiles)) {
+      if (f.dirId === parentDirId) fileIds.add(f.id);
+    }
+    return [...fileIds].sort();
+  };
+
   const internalFileOwner = new Map<string, string>();
   let internalCount = 0;
 
@@ -212,6 +303,7 @@ export function projectGraphForScope(params: {
       .filter((f): f is FileNodeIR => Boolean(f));
     if (memberFiles.length === 0) return 0;
 
+    const { diffStatus, diffByFile } = computeAggregateDiff(memberFiles);
     const { width, height } = computeProportionalDirSize(Math.max(60, group.totalLoc));
     const clampedW = Math.min(340, Math.max(210, width));
     const clampedH = Math.min(180, Math.max(108, Math.round(height * 0.72)));
@@ -223,7 +315,14 @@ export function projectGraphForScope(params: {
       id: group.id,
       type: 'componentGroup',
       position: pos,
-      data: { group, memberFiles, width: clampedW, height: clampedH },
+      data: {
+        group,
+        memberFiles,
+        width: clampedW,
+        height: clampedH,
+        diffStatus,
+        diffByFile,
+      },
     });
     for (const mf of memberFiles) internalFileOwner.set(mf.id, group.id);
     internalCount++;
@@ -238,99 +337,85 @@ export function projectGraphForScope(params: {
       compX += pushComponentGroupNode(group, compX, -240);
     }
 
-    // 2. Top-level directories + root-level files
-    const rootDir = graph.directories[''];
-    if (rootDir) {
-      for (const childDirId of rootDir.childDirIds) {
-        if (isDirHidden(childDirId, hiddenSet)) continue;
-        const dir = graph.directories[childDirId];
-        if (!dir) continue;
-        const descFiles = collectDirFiles(childDirId, excludedByGroup);
-        if (descFiles.length === 0) continue;
-        if (diffOnlyFilter && diffResult && !descFiles.some((f) => Boolean(diffResult.files[f.id]))) {
-          continue;
-        }
-        const totalLoc = descFiles.reduce((acc, f) => acc + f.metrics.loc, 0);
-        const { width, height, ratio, capped } = computeProportionalDirSize(totalLoc);
-        const nodeId = `dir:${childDirId}`;
-        const { pos, pinned } = getSavedPos(nodeId, { x: 0, y: 0 });
-
-        let diffStatus: 'added' | 'modified' | 'deleted' | undefined;
-        if (diffResult) {
-          for (const f of descFiles) {
-            const fd = diffResult.files[f.id];
-            if (!fd) continue;
-            if (fd.status === 'modified') diffStatus = 'modified';
-            else if (fd.status === 'added' && !diffStatus) diffStatus = 'added';
-            else if (fd.status === 'deleted' && !diffStatus) diffStatus = 'deleted';
-          }
-        }
-
-        visibleIds.add(nodeId);
-        nodeGeometry.set(nodeId, { x: pos.x, y: pos.y, width, height });
-        visibleNodes.push({
-          id: nodeId,
-          type: 'directory',
-          position: pos,
-          data: {
-            dir,
-            descendantFiles: descFiles,
-            sizeMetric: view.sizeMetric,
-            metricValue: getDirMetricValue(dir, view.sizeMetric),
-            sizeRatio: ratio,
-            width,
-            height,
-            capped,
-            pinned,
-            diffStatus,
-            componentPins: collectDirPins(descFiles),
-          },
-        });
-        for (const f of descFiles) internalFileOwner.set(f.id, nodeId);
-        internalCount++;
+    // 2. Top-level directories + root-level files (including deleted tombstones)
+    for (const childDirId of getDirectChildDirIds('')) {
+      if (isDirHidden(childDirId, hiddenSet)) continue;
+      const descFiles = collectDirFiles(childDirId, excludedByGroup);
+      if (descFiles.length === 0) continue;
+      if (diffOnlyFilter && diffResult && !descFiles.some((f) => Boolean(diffResult.files[f.id]))) {
+        continue;
       }
+      const dir = getOrSynthesizeDir(childDirId, descFiles);
+      const totalLoc = descFiles.reduce((acc, f) => acc + f.metrics.loc, 0);
+      const { width, height, ratio, capped } = computeProportionalDirSize(totalLoc);
+      const nodeId = `dir:${childDirId}`;
+      const { pos, pinned } = getSavedPos(nodeId, { x: 0, y: 0 });
+      const { diffStatus, diffByFile } = computeAggregateDiff(descFiles);
 
-      for (const childFileId of rootDir.childFileIds) {
-        if (componentGrouping.fileToGroupId.has(childFileId)) continue;
-        const file = allFiles[childFileId];
-        if (!file || !isFileIncludedInDiff(file.id)) continue;
-        const fdiff = diffResult?.files[file.id];
-        const metricVal = getFileMetricValue(file, view.sizeMetric, fdiff);
-        const { width, height, ratio, capped } = computeProportionalFileSize(
-          file.metrics.loc,
-          view.sizeMetric,
-          metricVal
-        );
-        const { pos, pinned } = getSavedPos(file.id, { x: 0, y: 0 });
-        const dimmed = searchQuery.trim().length > 0 && !matchesSearch(searchQuery, file);
+      visibleIds.add(nodeId);
+      nodeGeometry.set(nodeId, { x: pos.x, y: pos.y, width, height });
+      visibleNodes.push({
+        id: nodeId,
+        type: 'directory',
+        position: pos,
+        data: {
+          dir,
+          descendantFiles: descFiles,
+          sizeMetric: view.sizeMetric,
+          metricValue: getDirMetricValue(dir, view.sizeMetric),
+          sizeRatio: ratio,
+          width,
+          height,
+          capped,
+          pinned,
+          diffStatus,
+          diffByFile,
+          componentPins: collectDirPins(descFiles),
+        },
+      });
+      for (const f of descFiles) internalFileOwner.set(f.id, nodeId);
+      internalCount++;
+    }
 
-        visibleIds.add(file.id);
-        nodeGeometry.set(file.id, { x: pos.x, y: pos.y, width, height });
-        visibleNodes.push({
-          id: file.id,
-          type: 'file',
-          position: pos,
-          data: {
-            file,
-            lod,
-            sizeMetric: view.sizeMetric,
-            sizeRatio: ratio,
-            width,
-            height,
-            capped,
-            pinned,
-            dimmed,
-            diff: fdiff,
-            componentPins: componentGrouping.pinsByConsumer.get(file.id) ?? [],
-          },
-        });
-        internalFileOwner.set(file.id, file.id);
-        internalCount++;
-      }
+    for (const childFileId of getDirectChildFileIds('')) {
+      if (excludedByGroup(childFileId)) continue;
+      const file = allFiles[childFileId];
+      if (!file || !isFileIncludedInDiff(file.id)) continue;
+      const fdiff = diffResult?.files[file.id];
+      const metricVal = getFileMetricValue(file, view.sizeMetric, fdiff);
+      const { width, height, ratio, capped } = computeProportionalFileSize(
+        file.metrics.loc,
+        view.sizeMetric,
+        metricVal
+      );
+      const { pos, pinned } = getSavedPos(file.id, { x: 0, y: 0 });
+      const dimmed = searchQuery.trim().length > 0 && !matchesSearch(searchQuery, file);
+
+      visibleIds.add(file.id);
+      nodeGeometry.set(file.id, { x: pos.x, y: pos.y, width, height });
+      visibleNodes.push({
+        id: file.id,
+        type: 'file',
+        position: pos,
+        data: {
+          file,
+          lod,
+          sizeMetric: view.sizeMetric,
+          sizeRatio: ratio,
+          width,
+          height,
+          capped,
+          pinned,
+          dimmed,
+          diff: fdiff,
+          componentPins: getVisibleFilePins(file.id),
+        },
+      });
+      internalFileOwner.set(file.id, file.id);
+      internalCount++;
     }
   } else if (scope.kind === 'directory') {
-    const dir = graph.directories[scope.dirId];
-    if (dir && !isDirHidden(scope.dirId, hiddenSet)) {
+    if (!isDirHidden(scope.dirId, hiddenSet)) {
       // Components that touch this directory are rendered as their own nodes (like the root view)
       let compX = 0;
       for (const group of componentGrouping.groups) {
@@ -338,16 +423,19 @@ export function projectGraphForScope(params: {
         compX += pushComponentGroupNode(group, compX, -240);
       }
 
-      for (const childDirId of dir.childDirIds) {
+      for (const childDirId of getDirectChildDirIds(scope.dirId)) {
         if (isDirHidden(childDirId, hiddenSet)) continue;
-        const childDir = graph.directories[childDirId];
-        if (!childDir) continue;
         const descFiles = collectDirFiles(childDirId, excludedByGroup);
         if (descFiles.length === 0) continue;
+        if (diffOnlyFilter && diffResult && !descFiles.some((f) => Boolean(diffResult.files[f.id]))) {
+          continue;
+        }
+        const childDir = getOrSynthesizeDir(childDirId, descFiles);
         const totalLoc = descFiles.reduce((acc, f) => acc + f.metrics.loc, 0);
         const { width, height, ratio, capped } = computeProportionalDirSize(totalLoc);
         const nodeId = `dir:${childDirId}`;
         const { pos, pinned } = getSavedPos(nodeId, { x: 0, y: 0 });
+        const { diffStatus, diffByFile } = computeAggregateDiff(descFiles);
 
         visibleIds.add(nodeId);
         nodeGeometry.set(nodeId, { x: pos.x, y: pos.y, width, height });
@@ -365,13 +453,16 @@ export function projectGraphForScope(params: {
             height,
             capped,
             pinned,
+            diffStatus,
+            diffByFile,
+            componentPins: collectDirPins(descFiles),
           },
         });
         for (const f of descFiles) internalFileOwner.set(f.id, nodeId);
         internalCount++;
       }
 
-      for (const childFileId of dir.childFileIds) {
+      for (const childFileId of getDirectChildFileIds(scope.dirId)) {
         if (excludedByGroup(childFileId)) continue;
         const file = allFiles[childFileId];
         if (!file || !isFileIncludedInDiff(file.id)) continue;
@@ -402,6 +493,7 @@ export function projectGraphForScope(params: {
             pinned,
             dimmed,
             diff: fdiff,
+            componentPins: getVisibleFilePins(file.id),
           },
         });
         internalFileOwner.set(file.id, file.id);
@@ -413,7 +505,7 @@ export function projectGraphForScope(params: {
     if (group && !hiddenSet.has(group.id)) {
       for (const memberId of group.memberFileIds) {
         const file = allFiles[memberId];
-        if (!file) continue;
+        if (!file || !isFileIncludedInDiff(file.id)) continue;
         const fdiff = diffResult?.files[file.id];
         const metricVal = getFileMetricValue(file, view.sizeMetric, fdiff);
         const { width, height, ratio, capped } = computeProportionalFileSize(
@@ -566,6 +658,22 @@ export function projectGraphForScope(params: {
         }
         extOutByNode.set(srcOwner, list);
       }
+    }
+  }
+
+  // Also render deleted edges from diffResult when both endpoints are represented in this scope
+  if (diffResult) {
+    for (const ed of Object.values(diffResult.edges)) {
+      if (ed.status !== 'deleted') continue;
+      if (mutedSet.has(ed.edgeId)) continue;
+      const srcOwner = internalFileOwner.get(ed.source);
+      const tgtOwner = internalFileOwner.get(ed.target);
+      if (!srcOwner || !tgtOwner || srcOwner === tgtOwner) continue;
+      const key =
+        srcOwner === ed.source && tgtOwner === ed.target
+          ? ed.edgeId
+          : `${srcOwner}=>${tgtOwner}::deleted`;
+      addAggEdge(key, srcOwner, tgtOwner, ed.removedSymbols, 'static', 'deleted');
     }
   }
 
